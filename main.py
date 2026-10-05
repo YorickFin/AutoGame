@@ -88,6 +88,11 @@ class AutoGameApp:
         win_width, win_height, pos_x, pos_y = self._get_adaptive_window_size()
         index_path = self._get_index_path()
 
+        # 无边框窗口默认会被系统"忽略"：Win+左右无效、Win+↑ 最大化成整屏（盖住任务栏）。
+        # 打开这个开关后由 pywebview 补回框架样式 + 处理 WM_GETMINMAXINFO，
+        # 客户区与外观都不变（见 pywebview 的 webview/platforms/win32.py FrameStyles）。
+        webview.settings['KEEP_FRAME_STYLES'] = True
+
         self.window = webview.create_window(
             title='AutoGame',
             url=index_path,
