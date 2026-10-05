@@ -282,6 +282,164 @@ function onResizeEnd() {
   document.removeEventListener('mouseup', onResizeEnd)
 }
 
+// ===== 标题栏拖动 + 贴边吸附（自己实现）=====
+// 为什么自己做：pywebview 的 frameless 去掉了系统标题栏，**系统那套"拖到屏幕边缘自动吸附"不会触发**；
+// 而且 WebView2 的内容是子窗口、真实的命中测试由它回答，顶层窗口的 WM_NCHITTEST 轮不到。
+// 所以拖动、吸附判定都由前端算（它拿得到 mousemove/mouseup 的屏幕坐标），
+// 吸附预览框则由宿主画成一个**屏幕级小窗口**（网页 div 只能画在自己窗口内，坐标也对不上）。
+type SnapZone = 'left' | 'right' | 'max' | 'tl' | 'tr' | 'bl' | 'br'
+const SNAP_TRIGGER = 12
+
+interface DragState {
+  startScreenX: number
+  startScreenY: number
+  initX: number
+  initY: number
+  initW: number
+  initH: number
+  pendingX: number
+  pendingY: number
+  rafId: number | null
+}
+
+let dragState: DragState | null = null
+let snapZone: SnapZone | null = null
+
+function workAreaOfScreen() {
+  // availLeft/availTop 是非标准属性（Chromium/WebView2 有，TS 的 Screen 类型里没有），故断言
+  const s = window.screen as Screen & { availLeft?: number; availTop?: number }
+  const l = typeof s.availLeft === 'number' ? s.availLeft : 0
+  const t = typeof s.availTop === 'number' ? s.availTop : 0
+  const w = s.availWidth || s.width || 1920
+  const h = s.availHeight || s.height || 1080
+  return { l, t, r: l + w, b: t + h, w, h }
+}
+
+function snapZoneAt(x: number, y: number): SnapZone | null {
+  const wa = workAreaOfScreen()
+  const left = x <= wa.l + SNAP_TRIGGER
+  const right = x >= wa.r - 1 - SNAP_TRIGGER
+  const top = y <= wa.t + SNAP_TRIGGER
+  const bottom = y >= wa.b - 1 - SNAP_TRIGGER
+  if (top && left) return 'tl'
+  if (top && right) return 'tr'
+  if (bottom && left) return 'bl'
+  if (bottom && right) return 'br'
+  if (top) return 'max'
+  if (left) return 'left'
+  if (right) return 'right'
+  return null
+}
+
+function snapGeometry(zone: SnapZone | null) {
+  if (!zone) return null
+  const wa = workAreaOfScreen()
+  const hw = Math.round(wa.w / 2)
+  const hh = Math.round(wa.h / 2)
+  switch (zone) {
+    case 'left': return { x: wa.l, y: wa.t, w: hw, h: wa.h }
+    case 'right': return { x: wa.l + wa.w - hw, y: wa.t, w: hw, h: wa.h }
+    case 'max': return { x: wa.l, y: wa.t, w: wa.w, h: wa.h }
+    case 'tl': return { x: wa.l, y: wa.t, w: hw, h: hh }
+    case 'tr': return { x: wa.l + wa.w - hw, y: wa.t, w: hw, h: hh }
+    case 'bl': return { x: wa.l, y: wa.b - hh, w: hw, h: hh }
+    case 'br': return { x: wa.l + wa.w - hw, y: wa.b - hh, w: hw, h: hh }
+  }
+}
+
+/** 让宿主显示/收起吸附预览框（宿主画的是屏幕级窗口，这里只报目标矩形） */
+function showSnapPreview(zone: SnapZone | null) {
+  try {
+    const g = snapGeometry(zone)
+    if (g) window.pywebview?.api?.snap_preview?.(g.x, g.y, g.w, g.h)
+    else window.pywebview?.api?.snap_preview_hide?.()
+  } catch (err) {
+    console.error('Failed to update snap preview:', err)
+  }
+}
+
+async function startWindowDrag(e: MouseEvent) {
+  if (e.button !== 0) return
+  // 窗口控制按钮 / 拉伸条不参与拖动
+  const target = e.target as HTMLElement | null
+  if (target?.closest('button, .window-controls, .rh')) return
+  try {
+    if (!window.pywebview?.api?.get_window_geometry) return
+    const geo = await window.pywebview.api.get_window_geometry()
+    if (isMaximized.value) {
+      // 最大化时先还原（与系统行为一致）
+      await window.pywebview.api.toggle_maximize()
+      isMaximized.value = false
+      return
+    }
+    dragState = {
+      startScreenX: e.screenX,
+      startScreenY: e.screenY,
+      initX: geo.x,
+      initY: geo.y,
+      initW: geo.width,
+      initH: geo.height,
+      pendingX: geo.x,
+      pendingY: geo.y,
+      rafId: null,
+    }
+    document.body.style.userSelect = 'none'
+    document.addEventListener('mousemove', onDragMove)
+    document.addEventListener('mouseup', onDragEnd)
+  } catch (err) {
+    console.error('Failed to start window drag:', err)
+  }
+}
+
+function onDragMove(e: MouseEvent) {
+  if (!dragState) return
+  // 屏幕坐标：窗口移动后 clientX 会跟着变，会形成反馈循环
+  dragState.pendingX = Math.round(dragState.initX + (e.screenX - dragState.startScreenX))
+  dragState.pendingY = Math.round(dragState.initY + (e.screenY - dragState.startScreenY))
+  const zone = snapZoneAt(e.screenX, e.screenY)
+  if (zone !== snapZone) {                 // 只在跨越吸附区时通知宿主，避免每帧一次 IPC
+    snapZone = zone
+    showSnapPreview(zone)
+  }
+  if (dragState.rafId === null) {
+    dragState.rafId = requestAnimationFrame(flushDrag)
+  }
+}
+
+function flushDrag() {
+  if (!dragState) return
+  const { pendingX, pendingY, initW, initH } = dragState
+  dragState.rafId = null
+  try {
+    window.pywebview?.api?.set_window_geometry?.(pendingX, pendingY, initW, initH)
+  } catch (err) {
+    console.error('Failed to flush drag:', err)
+  }
+}
+
+function onDragEnd(e: MouseEvent) {
+  if (dragState?.rafId !== null && dragState?.rafId !== undefined) {
+    cancelAnimationFrame(dragState.rafId)
+  }
+  const zone = snapZoneAt(e.screenX, e.screenY)
+  document.body.style.userSelect = ''
+  document.removeEventListener('mousemove', onDragMove)
+  document.removeEventListener('mouseup', onDragEnd)
+  dragState = null
+  snapZone = null
+  if (zone) {
+    const g = snapGeometry(zone)
+    if (g) {
+      try {
+        window.pywebview?.api?.set_window_geometry?.(g.x, g.y, g.w, g.h)
+      } catch (err) {
+        console.error('Failed to snap window:', err)
+      }
+    }
+  }
+  setTimeout(() => showSnapPreview(null), 120)   // 落位后收起预览框
+}
+
 async function pollForConfig() {
   const maxAttempts = 50
   let attempts = 0
@@ -370,7 +528,7 @@ provide('appInfo', appInfo)
 
 <template>
   <div class="app-container" :data-theme="currentTheme">
-    <div v-if="!isScreencastFullscreen" class="title-bar pywebview-drag-region">
+    <div v-if="!isScreencastFullscreen" class="title-bar" @mousedown="startWindowDrag">
       <span class="app-name">{{ appInfo.name }}</span>
       <div class="title"></div>
       <div class="window-controls">
