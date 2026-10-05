@@ -14,7 +14,10 @@ import sys
 import time
 
 u = ctypes.windll.user32
+k = ctypes.windll.kernel32
 u.FindWindowW.restype = ctypes.c_void_p
+u.GetForegroundWindow.restype = ctypes.c_void_p
+u.WindowFromPoint.restype = ctypes.c_void_p
 LD, LU = 0x0002, 0x0004
 TITLE = sys.argv[1] if len(sys.argv) > 1 else "AutoGame"
 PREVIEW_CLASS = sys.argv[2] if len(sys.argv) > 2 else "AutoGameSnapPreview"
@@ -44,10 +47,29 @@ def wa():
 
 
 def front(h, x=640, y=290, w=1280, hh=820):
+    """把窗口提到最前并**保持置顶**（检查期间不摘），否则别的窗口（如 DSH）会盖住它、
+    合成点击就落到别人身上 —— 实测踩过：以为窗口行为坏了，其实是点击打到了前台另一个窗口。
+
+    另外 SetForegroundWindow 从后台进程直接调用会被前台锁忽略，要用 AttachThreadInput
+    把自己的线程挂到当前前台线程上再调用。
+    """
+    tid_fg = u.GetWindowThreadProcessId(u.GetForegroundWindow(), None)
+    tid_me = k.GetCurrentThreadId()
+    attached = False
+    if tid_fg and tid_fg != tid_me:
+        attached = bool(u.AttachThreadInput(tid_me, tid_fg, True))
     u.SetWindowPos(ctypes.c_void_p(h), ctypes.c_void_p(HWND_TOPMOST), x, y, w, hh, SWP)
-    u.SetWindowPos(ctypes.c_void_p(h), ctypes.c_void_p(HWND_NOTOPMOST), x, y, w, hh, SWP)
+    u.BringWindowToTop(ctypes.c_void_p(h))
     u.SetForegroundWindow(ctypes.c_void_p(h))
+    if attached:
+        u.AttachThreadInput(tid_me, tid_fg, False)
     time.sleep(0.5)
+
+
+def unstick(h, x, y, w, hh):
+    """检查结束：摘掉置顶，把窗口放回原处。"""
+    u.SetWindowPos(ctypes.c_void_p(h), ctypes.c_void_p(HWND_NOTOPMOST), x, y, w, hh, SWP)
+    time.sleep(0.2)
 
 
 def glide(x0, y0, x1, y1, steps=26, delay=0.012):
@@ -74,6 +96,19 @@ def main():
     cur = wt.POINT()
     u.GetCursorPos(ctypes.byref(cur))
     res = {}
+    try:
+        return run_cases(h, W, cur, res)
+    finally:
+        # 无论成功失败都摘掉置顶，别把窗口留在"永远最前"的状态
+        try:
+            w, hh, x, y = size(h)
+            unstick(h, x, y, w, hh)
+            u.SetCursorPos(cur.x, cur.y)
+        except Exception:
+            pass
+
+
+def run_cases(h, W, cur, res):
 
     # ---- 1) 拖动窗口（不贴边）----
     front(h)
@@ -134,7 +169,6 @@ def main():
     print("     松手后窗口=%s  %s；预览框已收起=%s %s"
           % (after, "✓" if ok_after else "✗", ok_hide, "✓" if ok_hide else "✗"))
 
-    u.SetCursorPos(cur.x, cur.y)
     print("\n=== 小结 ===")
     for k, v in res.items():
         print("  %-12s %s" % (k, "✓" if v else "✗"))
