@@ -13,6 +13,7 @@ class BackendApi:
     def __init__(self):
         self._no_key_names = ['Middle', 'MSide1', 'MSide2']
         self._maximized = False
+        self._fullscreen = False
         # 吸附预览框（懒建；注意必须是**下划线私有**——pywebview 会把公开属性都反射给前端）
         self.__snap_preview = None
 
@@ -338,6 +339,27 @@ class BackendApi:
                 return True
             except Exception as e:
                 logger.error(f'Failed to toggle maximize: {e}')
+        return False
+
+    def toggle_fullscreen(self):
+        """
+        Desc:
+            切换窗口全屏/窗口模式（真正全屏，覆盖任务栏；区别于最大化）
+        Returns:
+            bool: 进入全屏返回 True，退出返回 False
+        """
+        logger.info('Toggle fullscreen called')
+        if self._window:
+            try:
+                self._window.toggle_fullscreen()
+                self._fullscreen = not self._fullscreen
+                if not self._fullscreen and self._maximized:
+                    # pywebview 退出全屏固定还原为 Normal；进入全屏前是最大化的话要最大化回去
+                    self._window.maximize()
+                logger.info('Window fullscreen: %s', self._fullscreen)
+                return self._fullscreen
+            except Exception as e:
+                logger.error(f'Failed to toggle fullscreen: {e}')
         return False
 
     def get_window_geometry(self):
@@ -828,7 +850,7 @@ class BackendApi:
             list: 可访问的方法名列表
         """
         return [
-            'get_app_info', 'minimize', 'close', 'toggle_maximize', 'get_window_geometry', 'set_window_geometry', 'get_screencast_ratio', 'open_url',
+            'get_app_info', 'minimize', 'close', 'toggle_maximize', 'toggle_fullscreen', 'get_window_geometry', 'set_window_geometry', 'get_screencast_ratio', 'open_url',
             'get_config_file', 'save_config_file',
             'get_macro_switch_key_name', 'get_key_name', 'get_mouse_position', 'get_pixel_color',
             'get_macro_files', 'load_macrofile', 'save_macrofile',

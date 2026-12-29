@@ -131,7 +131,7 @@ function toggleScrcpyFullscreen() {
   isFullscreen.value = !isFullscreen.value
   emit('fullscreen-change', isFullscreen.value)
   if ((window as any).pywebview && (window as any).pywebview.api) {
-    (window as any).pywebview.api.toggle_maximize()
+    (window as any).pywebview.api.toggle_fullscreen()
   }
 }
 
