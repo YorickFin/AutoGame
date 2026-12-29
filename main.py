@@ -10,6 +10,7 @@ from src.api import Api
 from src.services import services
 from src.utils import WebView2Checker, UtilsFile, UtilsUpdate, utils_path, ocr
 from src.utils.window_metrics import enable_dpi_awareness, plan_window_size, dpi_info, work_area
+from src.utils.window_frame import install_frame_styles
 from src.macro import Macro
 from src.key_mapping import KeyMapping
 from src.scrcpy import ScrcpyManager, WsStreamServer
@@ -39,6 +40,7 @@ class AutoGameApp:
         self.window = None
         self.tray = None
         self._planned_geometry = None
+        self._frame_styles = None  # 需持有引用，避免 WNDPROC 回调被回收
 
     @property
     def _utils_path(self):
@@ -89,10 +91,7 @@ class AutoGameApp:
         index_path = self._get_index_path()
 
         # 无边框窗口默认会被系统"忽略"：Win+左右无效、Win+↑ 最大化成整屏（盖住任务栏）。
-        # 打开这个开关后由 pywebview 补回框架样式 + 处理 WM_GETMINMAXINFO，
-        # 客户区与外观都不变（见 pywebview 的 webview/platforms/win32.py FrameStyles）。
-        webview.settings['KEEP_FRAME_STYLES'] = True
-
+        # 框架样式由项目自己在 shown 后补回（见 src/utils/window_frame.py），客户区与外观都不变。
         self.window = webview.create_window(
             title='AutoGame',
             url=index_path,
@@ -112,10 +111,14 @@ class AutoGameApp:
     def on_window_shown(self):
         """
         窗口显示事件：
-          1) **校正尺寸** —— pywebview 的 frameless 窗口会比请求值小一圈
+          1) **补回框架样式** —— 让系统重新管理无边框窗口（Win+方向键 / 最大化夹到工作区），
+             见 src/utils/window_frame.py；
+          2) **校正尺寸** —— pywebview 的 frameless 窗口会比请求值小一圈
              （实测请求 1280×820 拿到 1264×781），建窗后按计划值再设一次；
-          2) **预热吸附预览框**（机制见 src/utils/window_snap.py）。
+          3) **预热吸附预览框**（机制见 src/utils/window_snap.py）。
         """
+        if self._frame_styles is None:
+            self._frame_styles = install_frame_styles(self.window)
         planned = getattr(self, '_planned_geometry', None)
         if planned:
             try:
