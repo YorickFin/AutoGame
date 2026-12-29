@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 import shutil
 import json
 import ast

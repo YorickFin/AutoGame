@@ -13,6 +13,9 @@ class BackendApi:
     def __init__(self):
         self._no_key_names = ['Middle', 'MSide1', 'MSide2']
         self._maximized = False
+        self._fullscreen = False
+        # 吸附预览框（懒建；注意必须是**下划线私有**——pywebview 会把公开属性都反射给前端）
+        self.__snap_preview = None
 
     @property
     def _macro(self):
@@ -338,6 +341,27 @@ class BackendApi:
                 logger.error(f'Failed to toggle maximize: {e}')
         return False
 
+    def toggle_fullscreen(self):
+        """
+        Desc:
+            切换窗口全屏/窗口模式（真正全屏，覆盖任务栏；区别于最大化）
+        Returns:
+            bool: 进入全屏返回 True，退出返回 False
+        """
+        logger.info('Toggle fullscreen called')
+        if self._window:
+            try:
+                self._window.toggle_fullscreen()
+                self._fullscreen = not self._fullscreen
+                if not self._fullscreen and self._maximized:
+                    # pywebview 退出全屏固定还原为 Normal；进入全屏前是最大化的话要最大化回去
+                    self._window.maximize()
+                logger.info('Window fullscreen: %s', self._fullscreen)
+                return self._fullscreen
+            except Exception as e:
+                logger.error(f'Failed to toggle fullscreen: {e}')
+        return False
+
     def get_window_geometry(self):
         """
         Desc:
@@ -378,6 +402,85 @@ class BackendApi:
             return {'ok': True}
         except Exception as e:
             logger.error(f'Failed to set window geometry: {e}')
+            return {'ok': False}
+
+    # ===== 贴边吸附预览框（屏幕级小窗口；机制见 src/utils/window_snap.py）=====
+    @property
+    def _snap_preview(self):
+        """懒建的吸附预览框（一个分层 + 点击穿透 + 置顶的小窗口，自己一条消息线程）"""
+        if self.__snap_preview is None:
+            from ..utils.window_snap import SnapPreview
+            log_path = None
+            try:
+                import os
+                base = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'AutoGame')
+                os.makedirs(base, exist_ok=True)
+                log_path = os.path.join(base, 'snap-preview.log')
+            except Exception:
+                log_path = None
+            self.__snap_preview = SnapPreview(log=log_path)
+        return self.__snap_preview
+
+    def snap_preview(self, x, y, width, height):
+        """
+        Desc:
+            在**屏幕坐标**处显示吸附预览框。
+            网页里的 div 只能画在自己窗口内（吸附目标常在窗口外，且坐标系不同），
+            所以预览框必须由宿主画成一个独立的小窗口。
+        Args:
+            x, y, width, height (int): 屏幕坐标下的目标矩形
+        Returns:
+            dict: 操作结果
+        """
+        try:
+            ok = self._snap_preview.show(int(x), int(y), int(width), int(height))
+            logger.info('snap_preview → %s,%s %sx%s（%s）', x, y, width, height,
+                        'ok' if ok else '未生效')
+            return {'ok': bool(ok)}
+        except Exception as e:
+            logger.error(f'Failed to show snap preview: {e}')
+            return {'ok': False}
+
+    def snap_preview_hide(self):
+        """
+        Desc:
+            收起吸附预览框（松手 / 取消拖动时调用）
+        Returns:
+            dict: 操作结果
+        """
+        try:
+            self._snap_preview.hide()
+            return {'ok': True}
+        except Exception as e:
+            logger.error(f'Failed to hide snap preview: {e}')
+            return {'ok': False}
+
+    def snap_preview_warmup(self):
+        """
+        Desc:
+            预热吸附预览框：**窗口一显示就把它建好**。
+            否则第一次拖动时才建，拖动会卡在建窗上（实测卡了 3 秒，拖拽都结束了）。
+        Returns:
+            dict: 操作结果
+        """
+        try:
+            hwnd = self._snap_preview.start()
+            return {'ok': bool(hwnd)}
+        except Exception as e:
+            logger.error(f'Failed to warm up snap preview: {e}')
+            return {'ok': False}
+
+    def snap_preview_stop(self):
+        """
+        Desc:
+            关掉预览框（窗口关闭时调用）
+        Returns:
+            dict: 操作结果
+        """
+        try:
+            self._snap_preview.stop()
+            return {'ok': True}
+        except Exception as e:
             return {'ok': False}
 
     def get_screencast_ratio(self):
@@ -747,7 +850,7 @@ class BackendApi:
             list: 可访问的方法名列表
         """
         return [
-            'get_app_info', 'minimize', 'close', 'toggle_maximize', 'get_window_geometry', 'set_window_geometry', 'get_screencast_ratio', 'open_url',
+            'get_app_info', 'minimize', 'close', 'toggle_maximize', 'toggle_fullscreen', 'get_window_geometry', 'set_window_geometry', 'get_screencast_ratio', 'open_url',
             'get_config_file', 'save_config_file',
             'get_macro_switch_key_name', 'get_key_name', 'get_mouse_position', 'get_pixel_color',
             'get_macro_files', 'load_macrofile', 'save_macrofile',
@@ -778,4 +881,8 @@ class BackendApi:
             'stop_key_listener',
             'get_pressed_key',
             'get_phone_input_state',
+            # 贴边吸附 / 窗口拖动（机制见 src/utils/window_snap.py）
+            # ⚠ 这个 __dir__ 就是"前端能调哪些方法"的白名单，pywebview 是按 dir() 生成前端 API 的 ——
+            #   新加的方法**必须**登记在这里，否则前端调用会静默失败（window.pywebview.api.xxx 是 undefined）
+            'snap_preview', 'snap_preview_hide', 'snap_preview_warmup', 'snap_preview_stop',
         ]
